@@ -1,131 +1,333 @@
 import * as THREE from "three";
-import { Bridge, type StreamInfo } from "./Bridge";
-import { Debug } from "./Debug";
-import { DepthView } from "./DepthView";
-import { Detections } from "./Detections";
-import { Feed } from "./Feed";
-import { Ground } from "./Ground";
-import { Occluder } from "./Occluder";
-import { Occlusion } from "./Occlusion";
-import { People } from "./People";
-import { PlaneTool } from "./PlaneTool";
-import { Recordings, type DefaultPlanes } from "./Recordings";
-import { Sensor, type DefaultSensors } from "./Sensor";
-import { Spheres } from "./Spheres";
-import { Status } from "./Status";
-import { Timestamps, type DefaultTimestamps } from "./Timestamps";
-import { ZedCamera } from "./ZedCamera";
-import { ZedSettings } from "./ZedSettings";
 
-// Owns the renderer and every module, wires them together, and runs the render loop:
-// the ZED video as the background, with occludable 3D content on top.
+// The bridge's address; override with ?ws=ws://host:port in the page URL.
+const WS_URL =
+  new URLSearchParams(location.search).get("ws") ?? "ws://localhost:8765";
+
+const NEAR = 0.05; // meters
+const FAR = 50;
+const VIDEO_DISTANCE = FAR * 0.9; // the video plane sits just inside the far plane
+
+// The info the bridge sends on connect and after each scene or settings change (see bridge.py).
+// Only the fields used here.
+interface StreamInfo {
+  width: number; // color image size, in pixels
+  height: number;
+  depthWidth: number; // depth map size, in pixels
+  depthHeight: number;
+  fx: number; // intrinsics of the color image, in pixels
+  fy: number;
+  cx: number;
+  cy: number;
+}
+
+// Binary frame message (see bridge.py): [kind: uint8][flags: uint8][position: uint32]
+// [depth: uint16 mm, depthWidth * depthHeight] then optional blocks, each [length: uint32][bytes],
+// in this order: objects, object masks, matte (by flag), then the color JPEG until the end.
+const HEADER_BYTES = 6;
+const HAS_MATTE = 1;
+const HAS_OBJECTS = 2;
+const HAS_OBJECT_MASKS = 4;
+const NO_POSITION = 0xffffffff; // a live camera's frames have no SVO position
+
+import VERTEX_SHADER from "./vertex.glsl?raw";
+import FRAGMENT_SHADER from "./fragment.glsl?raw";
+import { Pane } from "tweakpane";
+
+// const SETTINGS = {
+//   view: 0,
+// };
+
+// Minimal test case: the ZED color video, full screen, seen through a camera matching the ZED's
+// left lens, and the ZED depth as a texture (meters, 0 = unknown, 65.535 = too far).
 export class App {
   private readonly renderer = new THREE.WebGLRenderer({ antialias: true });
-  private readonly camera = new ZedCamera();
-  private readonly debug = new Debug();
-  private readonly status = new Status();
-  private readonly feed = new Feed();
-  private readonly ground = new Ground();
-  private readonly people = new People(this.feed);
-  private readonly occluder = new Occluder(this.feed, this.people);
-  private readonly detections = new Detections(this.camera);
-  private readonly occlusion: Occlusion;
-  private readonly bridge: Bridge;
-  private readonly zedSettings: ZedSettings;
-  private readonly depthView: DepthView;
-  private readonly planeTool: PlaneTool;
-  private readonly recordings: Recordings;
-  private readonly timestamps: Timestamps;
-  private readonly sensor: Sensor;
-  private readonly spheres: Spheres;
+  private readonly scene = new THREE.Scene();
+  private readonly camera = new THREE.PerspectiveCamera();
+  private readonly colorTexture = new THREE.Texture();
+  private depthTexture: THREE.DataTexture | null = null; // replaced when the depth size changes
+  private readonly videoPlane: THREE.Mesh<THREE.PlaneGeometry, THREE.Material>;
+  private info: StreamInfo | null = null;
+  // The latest frame received, uploaded to the textures by the render loop.
+  private pending: { image: HTMLImageElement; depthMm: Uint16Array } | null =
+    null;
+  private decoding = false;
 
-  // The order of the addControls() calls sets the order of the folders in the debug pane:
-  // the inputs (video, ZED depth), the occlusion test, people, then the objects detected.
-  constructor(defaultPlanes: DefaultPlanes, defaultTimestamps: DefaultTimestamps, defaultSensors: DefaultSensors) {
-    const canvas = this.renderer.domElement;
+  private socket: WebSocket | null = null;
+  // frame: the SVO frame shown (-1 for a live camera). goTo: the frame "Go to frame" seeks to.
+  private readonly playback = { playing: true, frame: -1, goTo: 0 };
+
+  private virtualScene = new THREE.Scene();
+  private virtualRenderTarget = new THREE.WebGLRenderTarget(1, 1, {
+    depthTexture: new THREE.DepthTexture(),
+  });
+
+  private tweakpane = new Pane();
+
+  private shaderMaterial = new THREE.ShaderMaterial({
+    fragmentShader: FRAGMENT_SHADER,
+    vertexShader: VERTEX_SHADER,
+    uniforms: {
+      tColor: new THREE.Uniform(this.colorTexture),
+      tDepth: new THREE.Uniform(this.depthTexture),
+      uCameraNear: new THREE.Uniform(NEAR),
+      uCameraFar: new THREE.Uniform(FAR),
+      uDepthNear: new THREE.Uniform(0.5),
+      uDepthFar: new THREE.Uniform(7.0),
+      uDebugView: new THREE.Uniform(0.0),
+      tVirtualColor: new THREE.Uniform(this.virtualRenderTarget.texture),
+      tVirtualDepth: new THREE.Uniform(this.virtualRenderTarget.depthTexture),
+    },
+  });
+
+  constructor() {
     this.renderer.setPixelRatio(window.devicePixelRatio);
-    document.body.appendChild(canvas);
+    document.body.appendChild(this.renderer.domElement);
 
-    this.occlusion = new Occlusion(this.occluder, this.ground, this.people);
-    this.bridge = new Bridge(
-      {
-        onInfo: (info) => this.onInfo(info),
-        onFrame: (frame) => {
-          this.feed.update(frame);
-          this.detections.update(frame.objects);
-          this.detections.setMasks(frame.objectMasks);
-        },
-        onPause: (position) => this.timestamps.log(position),
-        onFloor: (plane, error) => this.planeTool.addFloor(plane, error),
-      },
-      this.status,
-      this.debug,
+    // this.colorTexture.colorSpace = THREE.SRGBColorSpace;
+    this.videoPlane = new THREE.Mesh(
+      new THREE.PlaneGeometry(1, 1),
+      this.shaderMaterial,
     );
-    this.timestamps = new Timestamps(this.bridge, this.debug, defaultTimestamps);
-    this.depthView = new DepthView(
-      this.occluder,
-      this.feed,
-      this.people,
-      this.detections,
-      this.camera,
-      this.ground,
-      this.debug,
-    );
-    this.zedSettings = new ZedSettings(this.bridge, this.debug);
-    this.occlusion.addControls(this.debug);
-    this.ground.addControls(this.debug);
-    this.people.addControls(this.debug, this.bridge);
-    this.detections.addControls(this.debug, this.bridge);
-    this.sensor = new Sensor(this.camera, canvas, this.occlusion, this.debug, defaultSensors);
-    this.spheres = new Spheres(this.occlusion, this.debug);
-    this.planeTool = new PlaneTool(this.bridge, this.camera, this.feed, this.status, canvas, this.debug);
-    this.recordings = new Recordings(
-      { camera: this.camera, canvas, occlusion: this.occlusion },
-      this.feed,
-      this.debug,
-      defaultPlanes,
-    );
+    this.videoPlane.renderOrder = -1; // behind everything
+    this.videoPlane.visible = false; // until the first info
+    this.camera.add(this.videoPlane); // follows the camera, filling its view
+    this.scene.add(this.camera);
 
+    this.connect();
     window.addEventListener("resize", () => this.resize());
     this.resize();
     this.renderer.setAnimationLoop(() => this.render());
+
+    // Setup virtual scene
+    [
+      {
+        matrix: [
+          0.99998, 0.00599, 0.00025, 0, 0, 0.04219, -0.99902, 0, -0.006, 0.999,
+          0.04219, 0, -2.5593, -1.46703, -3.66858, 1,
+        ],
+        width: 3.13706,
+        height: 3.43222,
+        thickness: 0.02,
+        color: "#3fff54",
+      },
+      {
+        matrix: [
+          0.99998, 0.006, 0.00018, 0, 0, 0.02909, -1.00002, 0, -0.006, 1,
+          0.02909, 0, 1.45201, -1.26035, -3.33551, 1,
+        ],
+        width: 4.62407,
+        height: 3.00472,
+        thickness: 0.02,
+        color: "#ff2f2f",
+      },
+    ].forEach((plane) => {
+      const geometry = new THREE.BoxGeometry(
+        plane.width,
+        plane.height,
+        plane.thickness,
+      ).translate(0, 0, 1);
+
+      const material = new THREE.MeshBasicMaterial({
+        color: new THREE.Color().setStyle(plane.color),
+      });
+
+      const mesh = new THREE.Mesh(geometry, material);
+      mesh.matrixAutoUpdate = false;
+      mesh.matrix.fromArray(plane.matrix);
+
+      this.virtualScene.add(mesh);
+    });
+
+    const size = new THREE.Vector2();
+    this.renderer.getDrawingBufferSize(size);
+    this.virtualRenderTarget.setSize(size.x, size.y);
+
+    const viewFolder = this.tweakpane.addFolder({ title: "🖼️ View" });
+    viewFolder
+      .addBinding(
+        {
+          view: 0,
+        },
+        "view",
+        {
+          options: {
+            composite: 0,
+            "video rgb": 1,
+            "video depth": 2,
+            "composite depth": 3,
+          },
+        },
+      )
+      .on("change", (e) => {
+        this.shaderMaterial.uniforms.uDebugView.value = e.value;
+      });
+
+    // Playback: the bridge plays the SVO; the page tells it to pause, play, or show a frame.
+    const playbackFolder = this.tweakpane.addFolder({ title: "⏩ Playback" });
+    const playButton = playbackFolder
+      .addButton({ title: "Pause" })
+      .on("click", () => {
+        this.playback.playing = !this.playback.playing;
+        playButton.title = this.playback.playing ? "Pause" : "Play";
+        this.sendControl();
+        // The bridge may already have sent the next frame: show the one on screen again.
+        if (!this.playback.playing && this.playback.frame >= 0)
+          this.send({ type: "seek", position: this.playback.frame });
+      });
+    playbackFolder.addBinding(this.playback, "frame", {
+      readonly: true,
+      format: (v) => v.toFixed(0),
+    });
+    playbackFolder.addBinding(this.playback, "goTo", {
+      label: "go to",
+      min: 0,
+      step: 1,
+    });
+    playbackFolder
+      .addButton({ title: "Go to frame" })
+      .on("click", () =>
+        this.send({ type: "seek", position: this.playback.goTo }),
+      );
   }
 
-  // On connect and after each scene switch or settings change:
-  // the intrinsics or the depth size may have changed, so the camera re-aligns and the textures resize.
+  // Sends a message to the bridge, if connected.
+  private send(message: object) {
+    if (this.socket?.readyState === WebSocket.OPEN)
+      this.socket.send(JSON.stringify(message));
+  }
+
+  private sendControl() {
+    this.send({ type: "control", playing: this.playback.playing, speed: 1 });
+  }
+
+  private connect() {
+    const socket = new WebSocket(WS_URL);
+    this.socket = socket;
+    socket.binaryType = "arraybuffer";
+    socket.onopen = () => this.sendControl(); // the page decides play / pause
+    socket.onmessage = (e) => {
+      if (typeof e.data === "string") {
+        const message = JSON.parse(e.data);
+        if (!("type" in message)) this.onInfo(message); // other text messages are replies
+      } else if (this.info) {
+        this.onFrame(e.data);
+      }
+    };
+    socket.onclose = () => setTimeout(() => this.connect(), 1000);
+  }
+
+  // Projection from the intrinsics, video plane fitted to it, depth texture at the depth size.
   private onInfo(info: StreamInfo) {
-    this.camera.setIntrinsics(info);
-    this.feed.setDepthSize(info.depthWidth, info.depthHeight);
-    this.occluder.setSize(info.depthWidth, info.depthHeight);
+    this.info = info;
+    const { width: w, height: h, fx, fy, cx, cy } = info;
+
+    // Pinhole projection matching the rectified ZED image (OpenGL convention).
+    // prettier-ignore
+    this.camera.projectionMatrix.set(
+      (2 * fx) / w, 0,            1 - (2 * cx) / w,             0,
+      0,            (2 * fy) / h, (2 * cy) / h - 1,             0,
+      0,            0,            -(FAR + NEAR) / (FAR - NEAR), (-2 * FAR * NEAR) / (FAR - NEAR),
+      0,            0,            -1,                           0,
+    );
+    this.camera.projectionMatrixInverse
+      .copy(this.camera.projectionMatrix)
+      .invert();
+
+    // The image at VIDEO_DISTANCE: pixel (u, v) is at x = (u - cx) * d / fx, y = -(v - cy) * d / fy.
+    const d = VIDEO_DISTANCE;
+    this.videoPlane.scale.set((w * d) / fx, (h * d) / fy, 1);
+    this.videoPlane.position.set(
+      ((w / 2 - cx) * d) / fx,
+      (-(h / 2 - cy) * d) / fy,
+      -d,
+    );
+    this.videoPlane.visible = true;
+
+    const { depthWidth, depthHeight } = info;
+    if (
+      this.depthTexture?.image.width !== depthWidth ||
+      this.depthTexture?.image.height !== depthHeight
+    ) {
+      this.depthTexture?.dispose();
+      const data = new Float32Array(depthWidth * depthHeight);
+      this.depthTexture = new THREE.DataTexture(
+        data,
+        depthWidth,
+        depthHeight,
+        THREE.RedFormat,
+        THREE.FloatType,
+      );
+      this.depthTexture.minFilter = this.depthTexture.magFilter =
+        THREE.NearestFilter;
+      this.shaderMaterial.uniforms.tDepth.value = this.depthTexture;
+      this.pending = null; // a frame at the old size
+    }
     this.resize();
-    this.timestamps.sync(info.scene, info.fps);
-    this.sensor.setRecording(info.scene);
-    this.zedSettings.sync(info.depth, info.live);
-    this.people.sync(info.matting);
-    this.detections.sync(info.detection);
-    this.planeTool.setRecording(this.recordings.activate(info.scene));
+  }
+
+  // Decodes a frame message; drops frames that arrive while the previous one is still decoding.
+  private async onFrame(buffer: ArrayBuffer) {
+    if (this.decoding) return;
+    const { depthWidth, depthHeight } = this.info!;
+    const flags = new Uint8Array(buffer, 1, 1)[0];
+    const position = new DataView(buffer, 2, 4).getUint32(0, true);
+    const depthCount = depthWidth * depthHeight;
+    const depthMm = new Uint16Array(buffer, HEADER_BYTES, depthCount);
+    let offset = HEADER_BYTES + depthCount * 2;
+    for (const flag of [HAS_OBJECTS, HAS_OBJECT_MASKS, HAS_MATTE]) {
+      if (flags & flag)
+        offset += 4 + new DataView(buffer, offset, 4).getUint32(0, true);
+    }
+    const url = URL.createObjectURL(
+      new Blob([new Uint8Array(buffer, offset)], { type: "image/jpeg" }),
+    );
+    const image = new Image();
+    image.src = url;
+    this.decoding = true;
+    try {
+      await image.decode();
+      this.pending = { image, depthMm };
+      this.playback.frame = position === NO_POSITION ? -1 : position;
+    } catch {
+      // a broken image: skip the frame
+    } finally {
+      URL.revokeObjectURL(url);
+      this.decoding = false;
+    }
   }
 
   // Fits the canvas to the window while keeping the video's aspect ratio.
   private resize() {
-    const info = this.bridge.info;
-    const aspect = info ? info.width / info.height : 16 / 9;
+    const aspect = this.info ? this.info.width / this.info.height : 16 / 9;
     const width = Math.min(window.innerWidth, window.innerHeight * aspect);
     this.renderer.setSize(Math.floor(width), Math.floor(width / aspect));
-    this.occlusion.setResolution(this.renderer);
+
+    const size = new THREE.Vector2();
+    this.renderer.getDrawingBufferSize(size);
+    this.virtualRenderTarget.setSize(size.x, size.y);
   }
 
   private render() {
-    this.debug.begin();
-    this.people.update();
-    this.ground.update(this.recordings.active?.groundPlane);
-    this.occluder.render(this.renderer);
-    this.detections.placeIn(this.recordings.scene);
-    this.sensor.placeIn(this.recordings.scene);
-    this.spheres.placeIn(this.recordings.scene);
-    this.spheres.update(performance.now() / 1000, this.recordings.active?.groundPlane);
-    if (this.depthView.active) this.depthView.render(this.renderer);
-    else this.renderer.render(this.recordings.scene, this.camera);
-    this.debug.end();
+    this.renderer.setRenderTarget(this.virtualRenderTarget);
+    this.renderer.render(this.virtualScene, this.camera);
+    this.renderer.setRenderTarget(null);
+
+    const frame = this.pending;
+    if (
+      frame &&
+      this.depthTexture &&
+      frame.depthMm.length === this.depthTexture.image.data!.length
+    ) {
+      this.pending = null;
+      this.colorTexture.image = frame.image;
+      this.colorTexture.needsUpdate = true;
+      const depth = this.depthTexture.image.data as Float32Array;
+      for (let i = 0; i < depth.length; i++)
+        depth[i] = frame.depthMm[i] * 0.001;
+      this.depthTexture.needsUpdate = true;
+    }
+
+    this.renderer.render(this.scene, this.camera);
   }
 }
