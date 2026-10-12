@@ -60,6 +60,7 @@ export class App {
   private virtualScene = new THREE.Scene();
   private virtualRenderTarget = new THREE.WebGLRenderTarget(1, 1, {
     depthTexture: new THREE.DepthTexture(),
+    samples: 4,
   });
 
   private tweakpane = new Pane();
@@ -77,6 +78,11 @@ export class App {
       uDebugView: new THREE.Uniform(0.0),
       tVirtualColor: new THREE.Uniform(this.virtualRenderTarget.texture),
       tVirtualDepth: new THREE.Uniform(this.virtualRenderTarget.depthTexture),
+      // SDF edges experiment (view 4, see fragment.glsl).
+      uSdfOn: new THREE.Uniform(true),
+      uSdfSmoothing: new THREE.Uniform(0),
+      uSdfErode: new THREE.Uniform(0),
+      uSdfBias: new THREE.Uniform(0.05),
     },
   });
 
@@ -153,6 +159,7 @@ export class App {
         {
           options: {
             composite: 0,
+            "composite (SDF edges)": 4,
             "video rgb": 1,
             "video depth": 2,
             "composite depth": 3,
@@ -162,6 +169,30 @@ export class App {
       .on("change", (e) => {
         this.shaderMaterial.uniforms.uDebugView.value = e.value;
       });
+
+    // SDF edges experiment (view 4, see fragment.glsl).
+    const { uSdfOn, uSdfSmoothing, uSdfErode, uSdfBias } =
+      this.shaderMaterial.uniforms;
+    const sdfFolder = this.tweakpane.addFolder({ title: "🧪 SDF edges" });
+    sdfFolder.addBinding(uSdfOn, "value", { label: "smooth edges" });
+    // 0: the distance field alone. Up to 4 (the shader's MAX_SMOOTHING_REACH is 2 sigma).
+    sdfFolder.addBinding(uSdfSmoothing, "value", {
+      label: "smoothing (px)",
+      min: 0,
+      max: 4,
+      step: 0.1,
+    });
+    sdfFolder.addBinding(uSdfErode, "value", {
+      label: "erode (px)",
+      min: -2,
+      max: 3,
+      step: 0.1,
+    });
+    sdfFolder.addBinding(uSdfBias, "value", {
+      label: "bias (m)",
+      min: 0,
+      max: 0.5,
+    });
 
     // Playback: the bridge plays the SVO; the page tells it to pause, play, or show a frame.
     const playbackFolder = this.tweakpane.addFolder({ title: "⏩ Playback" });

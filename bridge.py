@@ -64,13 +64,13 @@ JPEG_QUALITY = 85
 # REOPEN_SETTINGS only apply when the camera opens, so changing them reopens it
 # (a second or two, at the same SVO frame; minutes the first time a depth mode is used).
 DEPTH_SETTINGS = dict(
-    mode="NEURAL",  # one of DEPTH_MODES
+    mode="NEURAL_PLUS",  # one of DEPTH_MODES
     stabilization=30,  # 0-100, smooths depth over time where the scene is static
     confidence=95,  # 1-100, lower drops more uncertain pixels (mostly along edges)
     textureConfidence=100,  # 1-100, lower drops more pixels in plain, textureless areas
     fill=True,  # fill every hole: no invalid pixels, but guessed depth there
     removeSaturated=True,  # drop pixels in over-exposed areas
-    resolution="640x360",  # depth map size sent to the page, one of DEPTH_RESOLUTIONS
+    resolution="1280x720",  # depth map size sent to the page, one of DEPTH_RESOLUTIONS
     # Live camera only: what it captures (the video sent is always IMG_W x IMG_H). Depth is
     # computed at this resolution: higher is sharper, and slower.
     cameraResolution="HD720",  # one of CAMERA_FPS
