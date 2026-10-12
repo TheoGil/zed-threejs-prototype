@@ -12,7 +12,8 @@ uniform float uDepthNear;
 uniform float uDepthFar;
 uniform float uDebugView;
 
-// SDF edges experiment: view 4.
+// SDF edges experiment: views 4 and 5.
+uniform float uSdfMaskDepth; // meters: the depth view 5 tests where nothing virtual is drawn
 uniform bool uSdfOn; // off: the nearest depth pixel's answer (the stair-steps), to compare
 uniform float uSdfSmoothing; // the Gaussian's sigma, depth pixels; 0 = the distance field alone
 uniform float uSdfErode; // depth pixels the occluders shrink by (negative: grow)
@@ -191,6 +192,12 @@ void main() {
   } else if (uDebugView == 3.0) {
     // Composite depth
     gl_FragColor = vec4(vec3(max(getDepth(), getVirtualDepth())), 1.0);
+  } else if (uDebugView == 5.0) {
+    // SDF mask: white where the real depth hides, black where it doesn't, with the same edges as
+    // view 4. Tested at the virtual content's depth where it's drawn, else at uSdfMaskDepth.
+    float z = getVirtualViewZ();
+    if (z <= 0.0) z = uSdfMaskDepth;
+    gl_FragColor = vec4(vec3(sdfHidden(z) ? 1.0 : 0.0), 1.0);
   } else if (uDebugView == 4.0) {
     // Composite with SDF edges
     float z = getVirtualViewZ();

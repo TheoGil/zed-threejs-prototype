@@ -83,6 +83,7 @@ export class App {
       uSdfSmoothing: new THREE.Uniform(0),
       uSdfErode: new THREE.Uniform(0),
       uSdfBias: new THREE.Uniform(0.05),
+      uSdfMaskDepth: new THREE.Uniform(3),
     },
   });
 
@@ -160,6 +161,7 @@ export class App {
           options: {
             composite: 0,
             "composite (SDF edges)": 4,
+            "SDF mask": 5,
             "video rgb": 1,
             "video depth": 2,
             "composite depth": 3,
@@ -170,8 +172,8 @@ export class App {
         this.shaderMaterial.uniforms.uDebugView.value = e.value;
       });
 
-    // SDF edges experiment (view 4, see fragment.glsl).
-    const { uSdfOn, uSdfSmoothing, uSdfErode, uSdfBias } =
+    // SDF edges experiment (views 4 and 5, see fragment.glsl).
+    const { uSdfOn, uSdfSmoothing, uSdfErode, uSdfBias, uSdfMaskDepth } =
       this.shaderMaterial.uniforms;
     const sdfFolder = this.tweakpane.addFolder({ title: "🧪 SDF edges" });
     sdfFolder.addBinding(uSdfOn, "value", { label: "smooth edges" });
@@ -192,6 +194,12 @@ export class App {
       label: "bias (m)",
       min: 0,
       max: 0.5,
+    });
+    // The SDF mask view's depth where nothing virtual is drawn: white = real things closer.
+    sdfFolder.addBinding(uSdfMaskDepth, "value", {
+      label: "mask depth (m)",
+      min: 0.5,
+      max: 10,
     });
 
     // Playback: the bridge plays the SVO; the page tells it to pause, play, or show a frame.
