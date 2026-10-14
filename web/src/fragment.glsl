@@ -19,6 +19,10 @@ uniform float uSdfSmoothing; // the Gaussian's sigma, depth pixels; 0 = the dist
 uniform float uSdfErode; // depth pixels the occluders shrink by (negative: grow)
 uniform float uSdfBias; // meters the real depth must be closer by to occlude
 
+// Depth filter experiment (see depthFilter.glsl): view 6, and the SDF test's input when on.
+uniform sampler2D tFilteredDepth;
+uniform bool uDepthFilterOn;
+
 varying vec2 vUv;
 
 // The virtual scene's depth in meters, or -1 where nothing virtual is drawn.
@@ -52,10 +56,12 @@ const int MAX_RADIUS = 4; // the erosion's reach, at most
 const int MAX_SMOOTHING_REACH = 8; // 2 sigma, at most
 
 // Whether the real depth at depth pixel 'texel' occludes depth z. Unknown depth (0) never does.
+// The filtered depth when the depth filter is on (same size and layout as tDepth).
 bool occludesAt(vec2 texel, float z) {
   vec2 size = vec2(textureSize(tDepth, 0));
   texel = clamp(texel, vec2(0.0), size - 1.0);
-  float real = texture2D(tDepth, (texel + 0.5) / size).r;
+  vec2 uv = (texel + 0.5) / size;
+  float real = uDepthFilterOn ? texture2D(tFilteredDepth, uv).r : texture2D(tDepth, uv).r;
   return real > 0.0 && real + uSdfBias < z;
 }
 
@@ -192,6 +198,10 @@ void main() {
   } else if (uDebugView == 3.0) {
     // Composite depth
     gl_FragColor = vec4(vec3(max(getDepth(), getVirtualDepth())), 1.0);
+  } else if (uDebugView == 6.0) {
+    // Filtered depth: the depth filter's raw output, mapped like "video depth" (on or off).
+    float depth = texture2D(tFilteredDepth, vec2(vUv.x, 1.0 - vUv.y)).r;
+    gl_FragColor = vec4(vec3(1.0 - clamp((depth - uDepthNear) / (uDepthFar - uDepthNear), 0.0, 1.0)), 1.0);
   } else if (uDebugView == 5.0) {
     // SDF mask: white where the real depth hides, black where it doesn't, with the same edges as
     // view 4. Tested at the virtual content's depth where it's drawn, else at uSdfMaskDepth.

@@ -32,6 +32,7 @@ const NO_POSITION = 0xffffffff; // a live camera's frames have no SVO position
 
 import VERTEX_SHADER from "./vertex.glsl?raw";
 import FRAGMENT_SHADER from "./fragment.glsl?raw";
+import DEPTH_FILTER_SHADER from "./depthFilter.glsl?raw";
 import { Pane } from "tweakpane";
 
 // const SETTINGS = {
@@ -65,6 +66,28 @@ export class App {
 
   private tweakpane = new Pane();
 
+  // Depth filter experiment (see depthFilter.glsl): one full-screen pass at depth resolution.
+  private depthFilterTarget = new THREE.WebGLRenderTarget(1, 1, {
+    type: THREE.FloatType,
+    format: THREE.RedFormat,
+    minFilter: THREE.NearestFilter,
+    magFilter: THREE.NearestFilter,
+    depthBuffer: false,
+  });
+  private depthFilterMaterial = new THREE.ShaderMaterial({
+    vertexShader: VERTEX_SHADER,
+    fragmentShader: DEPTH_FILTER_SHADER,
+    uniforms: {
+      tDepth: new THREE.Uniform<THREE.Texture | null>(null),
+      uSpatialSigma: new THREE.Uniform(2),
+      uRangeSigma: new THREE.Uniform(0.05),
+    },
+  });
+  private depthFilterScene = new THREE.Scene().add(
+    new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.depthFilterMaterial),
+  );
+  private depthFilterCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+
   private shaderMaterial = new THREE.ShaderMaterial({
     fragmentShader: FRAGMENT_SHADER,
     vertexShader: VERTEX_SHADER,
@@ -84,6 +107,9 @@ export class App {
       uSdfErode: new THREE.Uniform(0),
       uSdfBias: new THREE.Uniform(0.05),
       uSdfMaskDepth: new THREE.Uniform(3),
+      // Depth filter experiment (view 6, and the SDF test's input when on).
+      tFilteredDepth: new THREE.Uniform(this.depthFilterTarget.texture),
+      uDepthFilterOn: new THREE.Uniform(false),
     },
   });
 
@@ -164,6 +190,7 @@ export class App {
             "SDF mask": 5,
             "video rgb": 1,
             "video depth": 2,
+            "filtered depth": 6,
             "composite depth": 3,
           },
         },
@@ -201,6 +228,26 @@ export class App {
       min: 0.5,
       max: 10,
     });
+
+    // Depth filter experiment (see depthFilter.glsl).
+    const depthFilterFolder = this.tweakpane.addFolder({
+      title: "🧪 Depth filter",
+    });
+    depthFilterFolder.addBinding(
+      this.shaderMaterial.uniforms.uDepthFilterOn,
+      "value",
+      { label: "filter (SDF edges)" },
+    );
+    depthFilterFolder.addBinding(
+      this.depthFilterMaterial.uniforms.uSpatialSigma,
+      "value",
+      { label: "spatial (px)", min: 0, max: 3, step: 0.1 },
+    );
+    depthFilterFolder.addBinding(
+      this.depthFilterMaterial.uniforms.uRangeSigma,
+      "value",
+      { label: "range (m)", min: 0.005, max: 0.5 },
+    );
 
     // Playback: the bridge plays the SVO; the page tells it to pause, play, or show a frame.
     const playbackFolder = this.tweakpane.addFolder({ title: "⏩ Playback" });
@@ -300,6 +347,8 @@ export class App {
       this.depthTexture.minFilter = this.depthTexture.magFilter =
         THREE.NearestFilter;
       this.shaderMaterial.uniforms.tDepth.value = this.depthTexture;
+      this.depthFilterMaterial.uniforms.tDepth.value = this.depthTexture;
+      this.depthFilterTarget.setSize(depthWidth, depthHeight);
       this.pending = null; // a frame at the old size
     }
     this.resize();
@@ -365,6 +414,13 @@ export class App {
       for (let i = 0; i < depth.length; i++)
         depth[i] = frame.depthMm[i] * 0.001;
       this.depthTexture.needsUpdate = true;
+    }
+
+    // Every frame, even paused, so the filter's controls apply live.
+    if (this.depthTexture) {
+      this.renderer.setRenderTarget(this.depthFilterTarget);
+      this.renderer.render(this.depthFilterScene, this.depthFilterCamera);
+      this.renderer.setRenderTarget(null);
     }
 
     this.renderer.render(this.scene, this.camera);
