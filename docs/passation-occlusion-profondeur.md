@@ -29,7 +29,6 @@ bruités. La piste la plus prometteuse (bords par champ de distance + lissage ga
 | `main`, `bca8af9` | Portrait, zoom, recadrage (autre session) | Voir l'autre passation |
 | Branche `depth-occlusion` (`7c855bc` → `ac97b8d`) | Page réduite au strict minimum, puis expériences : bords SDF, lissage gaussien, filtre bilatéral | Expérimental ; le bridge n'y est pas modifié |
 | Branche `depth-occlusion-sdf-jfa` (`d820b67`, ancien stash « SDF », posé sur `7c855bc`) | Variante SDF par jump flooding (`DepthSdf.ts`) | Expérience mise de côté |
-| Stash `stash@{0}` (sur `main`, `2ee3821`), local seulement | Ancien WIP de réglages d'occlusion | Ancien, sans intérêt connu |
 | Nulle part | Détection de la mire ChArUco (`Charuco.ts`, `find_charuco` dans `bridge.py`) | Écrite puis jetée par l'utilisateur ; décrite plus bas pour la refaire |
 
 `DEFAULT_SCENE` vaut `"HD720_SN30983530_09-54-01"` dans les deux branches. Ce fichier n'est pas sur le disque, donc le

@@ -27,7 +27,7 @@ recopier.** Concrètement :
 | `docs/passation-occlusion-profondeur.md` | Bridge, protocole, pipeline d'occlusion, expériences de bords (SDF, gaussienne, bilatéral), calibration, pièges three.js |
 | `docs/passation-portrait-zoom-recadrage.md` | Mode portrait (formules de rotation), zoom et recadrage (projection sur une fenêtre) |
 | `README.md` | Référence de chaque réglage, installation, specs matérielles, idées mises de côté (en anglais) |
-| Le code, via git | Voir « Où trouver quoi » ; tout est sur GitHub, sauf un ancien stash sans intérêt connu |
+| Le code, via git | Voir « Où trouver quoi » ; tout est sur GitHub |
 
 Ce document ne répète pas les deux passations : il renvoie vers elles pour le détail.
 
@@ -235,8 +235,8 @@ Unity ; ses résultats ne sont pas consignés.
 Dépôt : `C:\Users\theog\dev\zed-threejs-prototype`, remote `git@github.com:TheoGil/zed-threejs-prototype.git`.
 
 Branches sur GitHub : `main`, `depth-occlusion` et `depth-occlusion-sdf-jfa`. Les deux dernières partent du même
-commit, `7c855bc` (« strip back to barebone setup ») : ce sont deux expériences sœurs, pas une suite. Le seul stash
-restant (`stash@{0}`, « WIP on main: 2ee3821 ») est un ancien réglage d'occlusion sans intérêt connu, resté en local.
+commit, `7c855bc` (« strip back to barebone setup ») : ce sont deux expériences sœurs, pas une suite. Il ne reste
+aucun stash.
 
 | Quoi | Où | Pour le lire |
 | --- | --- | --- |
