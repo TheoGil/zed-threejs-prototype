@@ -11,7 +11,8 @@ Protocol (ws://localhost:8765):
   1. On connect, and again after each scene switch or depth, matting or detection settings
      change, one JSON text message with the image and depth sizes, intrinsics, the list of
      scenes, the current scene, its frame rate (null for a live camera), and the depth,
-     matting and detection settings.
+     matting and detection settings. With a portrait orientation (see ORIENTATIONS), every
+     size, image, intrinsic and 3D value sent is already turned upright.
   2. Binary messages, each starting with a 2-byte header [kind, flags]:
        kind 0, a frame (one per frame):
          [position: uint32 little-endian, the frame's number in the SVO, NO_POSITION for a
@@ -71,6 +72,7 @@ DEPTH_SETTINGS = dict(
     fill=True,  # fill every hole: no invalid pixels, but guessed depth there
     removeSaturated=True,  # drop pixels in over-exposed areas
     resolution="640x360",  # depth map size sent to the page, one of DEPTH_RESOLUTIONS
+    orientation="landscape",  # how the camera is mounted, one of ORIENTATIONS
     # Live camera only: what it captures (the video sent is always IMG_W x IMG_H). Depth is
     # computed at this resolution: higher is sharper, and slower.
     cameraResolution="HD720",  # one of CAMERA_FPS
@@ -82,6 +84,14 @@ LIVE_REOPEN_SETTINGS = {"cameraResolution", "cameraFps"}  # reopen a live camera
 CAMERA_FPS = {"HD2K": [15], "HD1080": [15, 30], "HD720": [15, 30, 60], "VGA": [15, 30, 60, 100]}
 DEPTH_MODES = ["NEURAL_LIGHT", "NEURAL", "NEURAL_PLUS"]  # fastest to sharpest
 DEPTH_RESOLUTIONS = {"640x360": (640, 360), "1280x720": (1280, 720)}
+# The ZED SDK only knows landscape. For a camera turned a quarter turn (portrait), the bridge
+# turns the images upright, by the rotation given here, and everything else it sends with them
+# (intrinsics, sizes, 3D points, 2D boxes): the page gets a portrait stream. See Orientation.
+ORIENTATIONS = {
+    "landscape": None,
+    "portraitCw": cv2.ROTATE_90_CLOCKWISE,  # the image is turned clockwise
+    "portraitCcw": cv2.ROTATE_90_COUNTERCLOCKWISE,
+}
 
 # People matting (see matting.py), which the page can change; applies from the next frame.
 MATTING_SETTINGS = dict(
@@ -152,9 +162,59 @@ def json_values(values, digits=3):
     return np.where(np.isfinite(a), a, None).tolist()
 
 
-def object_info(obj, box_scale):
+class Orientation:
+    """How the camera is mounted (one of ORIENTATIONS): turns what the ZED SDK gives, in the
+    sensor's landscape frame, into the upright frame of the images sent.
+
+    Turning the image a quarter turn about the optical axis turns the camera's frame with it:
+    clockwise, the image's old "up" becomes its "right", so (x, y, z) -> (y, -x, z);
+    counterclockwise, (x, y, z) -> (-y, x, z). Depth (along z) is unchanged."""
+
+    def __init__(self, name):
+        self.name = name
+        self.rotation = ORIENTATIONS[name]
+
+    def size(self, width, height):
+        """The (width, height) of a sensor-size image once turned."""
+        return (width, height) if self.rotation is None else (height, width)
+
+    def image(self, a):
+        """An image (HxW or HxWxC) turned upright."""
+        return a if self.rotation is None else cv2.rotate(a, self.rotation)
+
+    def intrinsics(self, fx, fy, cx, cy):
+        """The intrinsics of the IMG_W x IMG_H image once turned (pixel-index convention, as the SDK's)."""
+        if self.rotation == cv2.ROTATE_90_CLOCKWISE:  # (u, v) -> (IMG_H - 1 - v, u)
+            return dict(fx=fy, fy=fx, cx=IMG_H - 1 - cy, cy=cx)
+        if self.rotation == cv2.ROTATE_90_COUNTERCLOCKWISE:  # (u, v) -> (v, IMG_W - 1 - u)
+            return dict(fx=fy, fy=fx, cx=cy, cy=IMG_W - 1 - cx)
+        return dict(fx=fx, fy=fy, cx=cx, cy=cy)
+
+    def points(self, values):
+        """3D points or vectors (..., 3), from the sensor's frame to the turned image's."""
+        a = np.asarray(values, dtype=np.float64)
+        if self.rotation is None or a.size == 0:
+            return a
+        x, y, z = a[..., 0], a[..., 1], a[..., 2]
+        if self.rotation == cv2.ROTATE_90_CLOCKWISE:
+            return np.stack([y, -x, z], axis=-1)
+        return np.stack([-y, x, z], axis=-1)
+
+    def box2d(self, corners):
+        """A 2D box's 4 corners (4, 2), in pixels of the IMG_W x IMG_H image, clockwise from the
+        top-left: the same in the turned image (each corner moves, and so does the top-left one)."""
+        a = np.asarray(corners, dtype=np.float64)
+        if self.rotation is None or len(a) != 4:
+            return a
+        u, v = a[:, 0], a[:, 1]
+        if self.rotation == cv2.ROTATE_90_CLOCKWISE:  # the old bottom-left corner is the new top-left
+            return np.roll(np.stack([IMG_H - v, u], axis=-1), 1, axis=0)
+        return np.roll(np.stack([v, IMG_W - u], axis=-1), -1, axis=0)  # the old top-right corner
+
+
+def object_info(obj, box_scale, orientation):
     """One object the ZED SDK detected, for the page. 3D values in meters, in the camera's
-    frame (the page's); box2d in pixels of the image sent."""
+    frame (the page's); box2d in pixels of the image sent. Both turned by `orientation`."""
     return dict(
         id=obj.id,  # stable while the object is tracked
         label=obj.label.name,  # PERSON, VEHICLE, BAG, ANIMAL, ELECTRONICS, FRUIT_VEGETABLE, SPORT
@@ -162,13 +222,15 @@ def object_info(obj, box_scale):
         confidence=round(obj.confidence),  # 0-100
         tracking=obj.tracking_state.name,  # OK, OFF, SEARCHING (lost for now), TERMINATE
         moving=obj.action_state.name == "MOVING",
-        position=json_values(obj.position),
-        velocity=json_values(obj.velocity),  # meters per second
-        dimensions=json_values(obj.dimensions),  # width, height, length
+        position=json_values(orientation.points(obj.position)),
+        velocity=json_values(orientation.points(obj.velocity)),  # meters per second
+        dimensions=json_values(obj.dimensions),  # width, height, length, as the SDK measures them
         # 8 corners: 0-3 one horizontal face, 4-7 the other, corner i above or below i+4.
-        box3d=json_values(obj.bounding_box),
+        box3d=json_values(orientation.points(obj.bounding_box)),
         # 4 corners, clockwise from the top-left, at the recording's native resolution: scaled.
-        box2d=json_values(np.asarray(obj.bounding_box_2d, dtype=np.float64).reshape(-1, 2) * box_scale, 1),
+        box2d=json_values(
+            orientation.box2d(np.asarray(obj.bounding_box_2d, dtype=np.float64).reshape(-1, 2) * box_scale), 1
+        ),
     )
 
 
@@ -212,6 +274,8 @@ def update_depth_settings(settings, changes):
             settings[key] = value
         elif key == "resolution" and value in DEPTH_RESOLUTIONS:
             settings[key] = value
+        elif key == "orientation" and value in ORIENTATIONS:
+            settings[key] = value
         elif key == "cameraResolution" and value in CAMERA_FPS:
             settings[key] = value
         elif key == "cameraFps" and isinstance(value, int):
@@ -245,10 +309,10 @@ class ZedSource:
         if err != sl.ERROR_CODE.SUCCESS:
             raise RuntimeError(f"Could not open {svo_path or 'the ZED camera'}: {err}")
 
-        # Intrinsics of the rectified left image, at the resolution we send.
+        # Intrinsics of the rectified left image, at the resolution we send (before turning it).
         info = self.cam.get_camera_information(sl.Resolution(IMG_W, IMG_H))
         left = info.camera_configuration.calibration_parameters.left_cam
-        self.intrinsics = dict(fx=left.fx, fy=left.fy, cx=left.cx, cy=left.cy)
+        self.sensor_intrinsics = (left.fx, left.fy, left.cx, left.cy)
         # Recorded frame rate, used to pace SVO playback. A live camera paces itself.
         self.fps = info.camera_configuration.fps if svo_path else None
 
@@ -273,7 +337,21 @@ class ZedSource:
         self.runtime.texture_confidence_threshold = settings["textureConfidence"]
         self.runtime.enable_fill_mode = settings["fill"]
         self.runtime.remove_saturated_areas = settings["removeSaturated"]
-        self.depth_size = DEPTH_RESOLUTIONS[settings["resolution"]]
+        self.depth_size = DEPTH_RESOLUTIONS[settings["resolution"]]  # as the SDK computes it
+        self.orientation = Orientation(settings["orientation"])
+
+    # What the page gets: the images, their sizes and intrinsics, turned by the orientation.
+    @property
+    def image_size(self):
+        return self.orientation.size(IMG_W, IMG_H)
+
+    @property
+    def sent_depth_size(self):
+        return self.orientation.size(*self.depth_size)
+
+    @property
+    def intrinsics(self):
+        return self.orientation.intrinsics(*self.sensor_intrinsics)
 
     def set_detection(self, settings):
         """Enables, changes or disables object detection, from the next grab.
@@ -330,7 +408,10 @@ class ZedSource:
         normal, center = plane.get_normal(), plane.get_center()
         if np.dot(normal, center) > 0:  # face the camera, at the origin
             normal = -normal
-        return dict(normal=json_values(normal), center=json_values(center), bounds=json_values(plane.get_bounds())), None
+        turn = self.orientation.points
+        return dict(
+            normal=json_values(turn(normal)), center=json_values(turn(center)), bounds=json_values(turn(plane.get_bounds()))
+        ), None
 
     def detect(self):
         """(objects, masks) for the frame last grabbed. objects: the objects detected (see
@@ -341,7 +422,7 @@ class ZedSource:
             return None, None
         self.cam.retrieve_objects(self.objects, self.detection_runtime)
         object_list = self.objects.object_list
-        objects = [object_info(obj, self.box_scale) for obj in object_list]
+        objects = [object_info(obj, self.box_scale, self.orientation) for obj in object_list]
         if not self.detection[1]:
             return objects, None
         width, height = self.native_size
@@ -356,7 +437,7 @@ class ZedSource:
             h, w = min(mask.shape[0], height - y), min(mask.shape[1], width - x)
             if h > 0 and w > 0:
                 masks[y:y + h, x:x + w][mask[:h, :w] > 0] = i + 1
-        return objects, cv2.resize(masks, (IMG_W, IMG_H), interpolation=cv2.INTER_NEAREST)
+        return objects, self.orientation.image(cv2.resize(masks, (IMG_W, IMG_H), interpolation=cv2.INTER_NEAREST))
 
     # The SVO frame last grabbed (None for a live camera), and going back to it:
     # the next grab returns the frame at the position set.
@@ -373,7 +454,8 @@ class ZedSource:
         return self.grab()
 
     def grab(self):
-        """(bgr, depth_m) of the next frame, or None. Both are views into buffers the next grab reuses."""
+        """(bgr, depth_m) of the next frame, turned upright, or None. In landscape, both are views
+        into buffers the next grab reuses."""
         sl = self.sl
         err = self.cam.grab(self.runtime)
         if err == sl.ERROR_CODE.END_OF_SVOFILE_REACHED:
@@ -384,7 +466,7 @@ class ZedSource:
         self.cam.retrieve_image(self.image, sl.VIEW.LEFT, sl.MEM.CPU, sl.Resolution(IMG_W, IMG_H))
         self.cam.retrieve_measure(self.depth, sl.MEASURE.DEPTH, sl.MEM.CPU, sl.Resolution(*self.depth_size))
         bgr = self.image.get_data()[:, :, :3]  # BGRA -> BGR
-        return bgr, self.depth.get_data()
+        return self.orientation.image(bgr), self.orientation.image(self.depth.get_data())
 
     def close(self):
         self.cam.close()
@@ -429,9 +511,10 @@ async def main():
     matting_settings = dict(MATTING_SETTINGS)
 
     def make_info():
-        depth_w, depth_h = source.depth_size
+        width, height = source.image_size
+        depth_w, depth_h = source.sent_depth_size
         return json.dumps(dict(
-            width=IMG_W, height=IMG_H, depthWidth=depth_w, depthHeight=depth_h, **source.intrinsics,
+            width=width, height=height, depthWidth=depth_w, depthHeight=depth_h, **source.intrinsics,
             scenes=list(scenes), scene=scene, live=not source.svo, fps=source.fps, depth=depth_settings,
             matting=dict(available=matting is not None, **matting_settings),
             detection=dict(error=detection_error, **detection_settings),
@@ -492,11 +575,13 @@ async def main():
             matte = None
             if matting and matting_settings["enabled"]:
                 start = time.perf_counter()
-                size = MATTING_INPUTS[matting_settings["input"]]
-                small = bgr if size == (IMG_W, IMG_H) else cv2.resize(bgr, size, interpolation=cv2.INTER_AREA)
+                # RVM gets the upright image: it finds people standing, not lying on their side.
+                image_size = source.image_size
+                size = source.orientation.size(*MATTING_INPUTS[matting_settings["input"]])
+                small = bgr if size == image_size else cv2.resize(bgr, size, interpolation=cv2.INTER_AREA)
                 matte = matting.run(small, matting_settings["ratio"])
-                if size != (IMG_W, IMG_H):
-                    matte = cv2.resize(matte, (IMG_W, IMG_H), interpolation=cv2.INTER_LINEAR)
+                if size != image_size:
+                    matte = cv2.resize(matte, image_size, interpolation=cv2.INTER_LINEAR)
                 matting_time += time.perf_counter() - start
             message = encode_frame(source.svo_position(), bgr, depth_m, matte, objects, object_masks)
             # Skip pages that haven't taken the previous frame yet (e.g. a hidden tab):

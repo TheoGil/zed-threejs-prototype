@@ -43,13 +43,9 @@ export class Feed {
   update({ image, depthMm, matte }: Frame) {
     // A frame decoded while the depth size changed belongs to the old size: skip it.
     if (depthMm.length !== this.depthData.length) return;
-    this.video.image = image;
-    this.video.needsUpdate = true;
+    setTextureImage(this.video, image);
     this.hasMatte.value = !!matte;
-    if (matte) {
-      this.matte.image = matte;
-      this.matte.needsUpdate = true;
-    }
+    if (matte) setTextureImage(this.matte, matte);
     const depth = this.depthData;
     for (let i = 0; i < depth.length; i++) depth[i] = depthMm[i] * 0.001;
     this.depth.value!.needsUpdate = true;
@@ -73,4 +69,15 @@ export class Feed {
     values.sort((a, b) => a - b);
     return values[values.length >> 1];
   }
+}
+
+// Shows `image` in `texture`. The GPU texture is allocated once at its first image's size
+// (WebGL2 immutable storage), and later images are copied into it: one of another size (the
+// bridge switched orientation) doesn't fit and is dropped, freezing the texture. So when the
+// size changes, the GPU texture is released, and the renderer allocates a new one at the new size.
+export function setTextureImage(texture: THREE.Texture, image: HTMLImageElement) {
+  const previous = texture.image as HTMLImageElement | null;
+  if (previous && (previous.width !== image.width || previous.height !== image.height)) texture.dispose();
+  texture.image = image;
+  texture.needsUpdate = true;
 }

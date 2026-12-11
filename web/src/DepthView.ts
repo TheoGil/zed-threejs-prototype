@@ -2,6 +2,7 @@ import * as THREE from "three";
 import type { Debug } from "./Debug";
 import type { Detections } from "./Detections";
 import type { Feed } from "./Feed";
+import type { Framing } from "./Framing";
 import type { Ground } from "./Ground";
 import type { Occluder } from "./Occluder";
 import type { People } from "./People";
@@ -34,6 +35,7 @@ export class DepthView {
     detections: Detections,
     zedCamera: ZedCamera,
     ground: Ground,
+    framing: Framing,
     debug: Debug,
   ) {
     const quad = new THREE.Mesh(
@@ -48,6 +50,7 @@ export class DepthView {
           uMax: { value: DEPTH_VIEW_MAX },
           uVideo: { value: feed.video },
           ...ground.uniforms,
+          ...framing.uniforms,
           // The same object setIntrinsics() updates, so this follows the calibration.
           uProjectionInverse: { value: zedCamera.projectionMatrixInverse },
         },
@@ -67,7 +70,8 @@ export class DepthView {
           uniform float uGroundMargin;
           uniform bool uGroundOn;
           uniform mat4 uProjectionInverse;
-          varying vec2 vUv;
+          uniform vec4 uScreenToImage; // see Framing
+          varying vec2 vUv; // on the screen; the textures are read at 'uv', in the image
           // Polynomial approximation of the Turbo colormap (near = red, far = blue).
           vec3 turbo(float x) {
             const vec4 kR = vec4(0.13572138, 4.61539260, -42.66032258, 132.13108234);
@@ -81,23 +85,25 @@ export class DepthView {
             return vec3(dot(v4, kR) + dot(v2, kR2), dot(v4, kG) + dot(v2, kG2), dot(v4, kB) + dot(v2, kB2));
           }
           void main() {
+            vec2 uv = uScreenToImage.xy + vUv * uScreenToImage.zw;
             if (uView == 2) {
-              bool object = uObjectMasksOn && texture2D(uObjectMasks, vUv).r > 0.5 / 255.0;
+              bool object = uObjectMasksOn && texture2D(uObjectMasks, uv).r > 0.5 / 255.0;
               gl_FragColor = vec4(vec3(object ? 1.0 : 0.0), 1.0);
               return;
             }
             if (uView == 1) {
-              float alpha = uHasMatte ? texture2D(uMatte, vUv).r : 0.0;
+              float alpha = uHasMatte ? texture2D(uMatte, uv).r : 0.0;
               gl_FragColor = vec4(vec3(alpha), 1.0);
               return;
             }
-            float d = texture2D(uOccluder, vUv).r;
+            float d = texture2D(uOccluder, uv).r;
             if (uView == 3) {
-              vec3 color = texture2D(uVideo, vUv).rgb; // linear: the texture is sRGB
+              vec3 color = texture2D(uVideo, uv).rgb; // linear: the texture is sRGB
               if (d <= 0.0) {
                 color *= 0.2;
               } else if (uGroundOn) {
-                // The real point at this pixel: along its camera ray, d meters away.
+                // The real point at this pixel: along its camera ray, d meters away (the camera
+                // projects onto the screen, so the ray is from the screen position).
                 vec4 p = uProjectionInverse * vec4(vUv * 2.0 - 1.0, -1.0, 1.0);
                 vec3 ray = p.xyz / p.w;
                 vec3 point = ray * (d / -ray.z);

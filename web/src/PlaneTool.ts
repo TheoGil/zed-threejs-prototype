@@ -144,8 +144,11 @@ export class PlaneTool {
   // The real-world point under the mouse, or null where the ZED has no depth.
   private pointUnderMouse(event: MouseEvent) {
     const rect = this.canvas.getBoundingClientRect();
-    const u = (event.clientX - rect.left) / rect.width;
-    const v = (event.clientY - rect.top) / rect.height;
+    // The canvas may show part of the image (see Framing).
+    const [u, v] = this.camera.screenToImage(
+      (event.clientX - rect.left) / rect.width,
+      (event.clientY - rect.top) / rect.height,
+    );
     const depth = this.feed.sampleDepth(u, v);
     return depth ? this.camera.pixelToPoint(u, v, depth) : null;
   }

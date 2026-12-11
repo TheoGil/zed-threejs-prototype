@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import type { Debug } from "./Debug";
+import type { Framing } from "./Framing";
 import type { Ground } from "./Ground";
 import type { Occluder } from "./Occluder";
 import type { People } from "./People";
@@ -26,11 +27,12 @@ const EDGE_SHAPES = { Pixels: 0, Linear: 1, Smooth: 2 };
 export class Occlusion {
   private readonly uniforms;
 
-  constructor(occluder: Occluder, ground: Ground, people: People) {
+  constructor(occluder: Occluder, ground: Ground, people: People, framing: Framing) {
     this.uniforms = {
       uOccluder: occluder.output,
       uOccluderSize: occluder.outputSize,
       uResolution: { value: new THREE.Vector2() },
+      uScreenToImage: framing.uniforms.uScreenToImage,
       uBias: { value: 0.3 },
       uOcclusion: { value: true },
       uEdgeShape: { value: EDGE_SHAPES.Smooth },
@@ -87,6 +89,7 @@ export class Occlusion {
         `uniform sampler2D uOccluder;
         uniform vec2 uOccluderSize;
         uniform vec2 uResolution;
+        uniform vec4 uScreenToImage; // see Framing
         uniform float uBias;
         uniform bool uOcclusion;
         uniform int uEdgeShape; // EDGE_SHAPES
@@ -145,18 +148,19 @@ export class Occlusion {
             `#include <clipping_planes_fragment>
             float occlusionVisibility = 1.0;
             if (uOcclusion) {
-              vec2 screenUv = gl_FragCoord.xy / uResolution;
+              // Where this fragment is in the video image (the canvas shows part of it, see Framing).
+              vec2 imageUv = uScreenToImage.xy + gl_FragCoord.xy / uResolution * uScreenToImage.zw;
               // This fragment's position among the occluder pixels.
-              vec2 position = screenUv * uOccluderSize - 0.5;
+              vec2 position = imageUv * uOccluderSize - 0.5;
               float field = occlusionField(position, vViewPosition);
               // Cut at one half, antialiased over 'uEdgeSoftness' screen pixels: fwidth is how
               // much the field changes from one screen pixel to the next.
               float halfWidth = 0.5 * uEdgeSoftness * fwidth(field);
               float coverage = halfWidth > 0.0 ? smoothstep(0.5 - halfWidth, 0.5 + halfWidth, field) : step(0.5, field);
               // A person here, in front of this fragment: hidden by the matte's alpha.
-              float personDepth = texture2D(uOccluder, screenUv).b;
+              float personDepth = texture2D(uOccluder, imageUv).b;
               if (uMatteOn && personDepth > 0.0 && vViewPosition.z > personDepth + uBias)
-                coverage = max(coverage, texture2D(uMatte, screenUv).r);
+                coverage = max(coverage, texture2D(uMatte, imageUv).r);
               if (coverage > 0.999) discard;
               occlusionVisibility = 1.0 - coverage;
             }`,

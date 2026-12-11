@@ -11,6 +11,9 @@ export interface DepthSettings {
   fill: boolean;
   removeSaturated: boolean;
   resolution: "640x360" | "1280x720";
+  // How the camera is mounted: in portrait, the bridge turns the images upright (and the
+  // intrinsics and 3D data with them), so the stream it sends is portrait.
+  orientation: "landscape" | "portraitCw" | "portraitCcw";
   cameraResolution: keyof typeof CAMERA_FPS; // live camera only: what it captures
   cameraFps: number; // live camera only, one of CAMERA_FPS[cameraResolution]
 }
@@ -77,6 +80,9 @@ export class ZedSettings {
   }
 
   private addControls(ui: FolderApi, settings: DepthSettings) {
+    ui.addBinding(settings, "orientation", {
+      options: { Landscape: "landscape", "Portrait (turn ↻)": "portraitCw", "Portrait (turn ↺)": "portraitCcw" },
+    }).on("change", (e) => this.change("orientation", e.value, e.last));
     this.cameraResolution = ui
       .addBinding(settings, "cameraResolution", {
         label: "camera resolution",

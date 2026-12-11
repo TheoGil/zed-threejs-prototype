@@ -2,6 +2,8 @@ import * as THREE from "three";
 import type { BladeApi, FolderApi } from "tweakpane";
 import type { Bridge } from "./Bridge";
 import type { Debug } from "./Debug";
+import { setTextureImage } from "./Feed";
+import type { Framing } from "./Framing";
 import type { ZedCamera } from "./ZedCamera";
 
 // ZED SDK object detection in the bridge (DETECTION_SETTINGS in bridge.py, plus whether it could start).
@@ -53,9 +55,10 @@ const MASK_FRAGMENT = /* glsl */ `
   uniform sampler2D uObjectMasks;
   uniform sampler2D uPalette;
   uniform float uOpacity;
+  uniform vec4 uScreenToImage; // see Framing
   varying vec2 vUv;
   void main() {
-    float index = floor(texture2D(uObjectMasks, vUv).r * 255.0 + 0.5);
+    float index = floor(texture2D(uObjectMasks, uScreenToImage.xy + vUv * uScreenToImage.zw).r * 255.0 + 0.5);
     if (index < 0.5) discard;
     // The palette holds sRGB colors, written as is to the (sRGB) canvas.
     gl_FragColor = vec4(texture2D(uPalette, vec2((index + 0.5) / 256.0, 0.5)).rgb, uOpacity);
@@ -196,12 +199,20 @@ export class Detections {
   private bridge: Bridge | null = null;
   private applied: DetectionInfo | null = null; // as last reported by the bridge
 
-  constructor(private readonly camera: ZedCamera) {
+  constructor(
+    private readonly camera: ZedCamera,
+    framing: Framing,
+  ) {
     this.palette.minFilter = this.palette.magFilter = THREE.NearestFilter;
     this.maskOverlay = new THREE.Mesh(
       new THREE.PlaneGeometry(2, 2),
       new THREE.ShaderMaterial({
-        uniforms: { ...this.maskUniforms, uPalette: { value: this.palette }, uOpacity: { value: MASK_OPACITY } },
+        uniforms: {
+          ...this.maskUniforms,
+          ...framing.uniforms,
+          uPalette: { value: this.palette },
+          uOpacity: { value: MASK_OPACITY },
+        },
         vertexShader: MASK_VERTEX,
         fragmentShader: MASK_FRAGMENT,
         transparent: true,
@@ -294,8 +305,7 @@ export class Detections {
     this.maskUniforms.uObjectMasksOn.value = on;
     this.maskOverlay.visible = on;
     if (!image) return;
-    this.maskUniforms.uObjectMasks.value.image = image;
-    this.maskUniforms.uObjectMasks.value.needsUpdate = true;
+    setTextureImage(this.maskUniforms.uObjectMasks.value, image);
   }
 
   // Each object's color at its index in the masks (1 + its index in `objects`).

@@ -4,6 +4,7 @@ import { Debug } from "./Debug";
 import { DepthView } from "./DepthView";
 import { Detections } from "./Detections";
 import { Feed } from "./Feed";
+import { Framing } from "./Framing";
 import { Ground } from "./Ground";
 import { Occluder } from "./Occluder";
 import { Occlusion } from "./Occlusion";
@@ -28,7 +29,8 @@ export class App {
   private readonly ground = new Ground();
   private readonly people = new People(this.feed);
   private readonly occluder = new Occluder(this.feed, this.people);
-  private readonly detections = new Detections(this.camera);
+  private readonly framing = new Framing(this.camera, this.feed, () => this.resize());
+  private readonly detections = new Detections(this.camera, this.framing);
   private readonly occlusion: Occlusion;
   private readonly bridge: Bridge;
   private readonly zedSettings: ZedSettings;
@@ -46,7 +48,7 @@ export class App {
     this.renderer.setPixelRatio(window.devicePixelRatio);
     document.body.appendChild(canvas);
 
-    this.occlusion = new Occlusion(this.occluder, this.ground, this.people);
+    this.occlusion = new Occlusion(this.occluder, this.ground, this.people, this.framing);
     this.bridge = new Bridge(
       {
         onInfo: (info) => this.onInfo(info),
@@ -69,8 +71,10 @@ export class App {
       this.detections,
       this.camera,
       this.ground,
+      this.framing,
       this.debug,
     );
+    this.framing.addControls(this.debug);
     this.zedSettings = new ZedSettings(this.bridge, this.debug);
     this.occlusion.addControls(this.debug);
     this.ground.addControls(this.debug);
@@ -97,7 +101,7 @@ export class App {
     this.camera.setIntrinsics(info);
     this.feed.setDepthSize(info.depthWidth, info.depthHeight);
     this.occluder.setSize(info.depthWidth, info.depthHeight);
-    this.resize();
+    this.framing.setImageSize(info.width, info.height); // resizes the canvas
     this.timestamps.sync(info.scene, info.fps);
     this.sensor.setRecording(info.scene);
     this.zedSettings.sync(info.depth, info.live);
@@ -106,10 +110,9 @@ export class App {
     this.planeTool.setRecording(this.recordings.activate(info.scene));
   }
 
-  // Fits the canvas to the window while keeping the video's aspect ratio.
+  // Fits the canvas to the window while keeping the aspect ratio of what it shows (see Framing).
   private resize() {
-    const info = this.bridge.info;
-    const aspect = info ? info.width / info.height : 16 / 9;
+    const aspect = this.framing.aspect;
     const width = Math.min(window.innerWidth, window.innerHeight * aspect);
     this.renderer.setSize(Math.floor(width), Math.floor(width / aspect));
     this.occlusion.setResolution(this.renderer);

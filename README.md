@@ -95,6 +95,12 @@ shows the same frame again with it, so you can compare settings while paused. Th
   holes.
 - **drop saturated**: removes pixels in over-exposed areas.
 - **resolution** of the depth map sent to the page: 640×360 or 1280×720 (the video's resolution).
+- **orientation**: _Landscape_, or _Portrait_ for a camera turned a quarter turn (pick the ↻ or ↺ that shows the
+  video upright). The ZED SDK only works in landscape, so the bridge turns everything it sends: video, depth, matte,
+  intrinsics, detected objects and the floor plane. The page then gets a 720×1280 stream (depth 360×640 or 720×1280),
+  and RVM gets the upright image. The ZED SDK's object detection still sees the sideways image, so it finds people
+  less reliably. Planes and sensors are placed in the upright frame: those placed in one orientation are off in the
+  other. The setting applies to every scene, and resets to `DEPTH_SETTINGS` when the bridge restarts.
 - **camera resolution** and **camera fps** (live camera only, hidden for recordings): what the ZED captures, from VGA
   (672×376, up to 100 fps) to HD2K (2208×1242, 15 fps only); the fps dropdown lists what the resolution allows. The
   video sent is always 1280×720, but depth is computed at the capture resolution: higher is sharper, and slower.
@@ -148,6 +154,8 @@ The boxes are drawn over everything: they show what the bridge sees, and aren't 
   - `DepthView.ts`: the debug views (_Depth only_, _Ground_, _Robust Video Matting_, _Object Detection_).
   - `Detections.ts`: the objects the ZED SDK detects, drawn as 3D boxes, and the _Object Detection_ controls.
   - `ZedCamera.ts`: a three.js camera whose projection is built from the ZED intrinsics.
+  - `Framing.ts`: the part of the video shown (the _aspect_ and _zoom_ controls), and `uScreenToImage`, which maps a
+    screen pixel into the video's textures for the shaders.
   - `Recordings.ts`: one `THREE.Scene` per recording, and loading `default-planes.json`.
   - `Plane.ts`: one plane, with its mesh, its gizmo and its controls.
   - `PlaneTool.ts`: placing planes with 4 clicks, and the keyboard shortcuts.
@@ -222,6 +230,10 @@ The bridge prints the fps it actually sends every 5 s. At 1× it should match th
 - **Video**: **scene** (switches the recording; takes a second or two, and the camera re-aligns to that recording's
   calibration), play/pause, **speed** (SVO only: the bridge paces playback, and a live camera runs at its own rate),
   and **view**: _Composite_ or one of the debug views described in the stages above.
+  - **aspect** crops what the canvas shows to _16:9_, _9:16_, _3:2_ or _2:3_ (_Video_, the default, keeps the video's
+    own), as the largest centered window of that ratio in the video. **zoom** (1–4) magnifies the center of that window.
+    The camera, the video, the occlusion, the debug views and placing planes all follow, so virtual content stays
+    aligned. It's rendered at the screen's resolution: zooming costs nothing, but it magnifies the 1280×720 video.
   - **Timestamps**: frames of a recording to come back to, listed as buttons under Play (`1:08.4 · frame 1026`).
     Clicking one pauses on that frame. Pausing logs the frame shown to the browser console: add its number under its
     recording in `web/public/timestamps.json`, then reload the page, to list it.
