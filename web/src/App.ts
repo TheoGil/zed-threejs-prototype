@@ -33,6 +33,7 @@ const NO_POSITION = 0xffffffff; // a live camera's frames have no SVO position
 import VERTEX_SHADER from "./vertex.glsl?raw";
 import FRAGMENT_SHADER from "./fragment.glsl?raw";
 import { Pane } from "tweakpane";
+import { DepthSdf } from "./DepthSdf";
 
 // const SETTINGS = {
 //   view: 0,
@@ -63,6 +64,7 @@ export class App {
   });
 
   private tweakpane = new Pane();
+  private readonly depthSdf = new DepthSdf();
 
   private shaderMaterial = new THREE.ShaderMaterial({
     fragmentShader: FRAGMENT_SHADER,
@@ -77,6 +79,8 @@ export class App {
       uDebugView: new THREE.Uniform(0.0),
       tVirtualColor: new THREE.Uniform(this.virtualRenderTarget.texture),
       tVirtualDepth: new THREE.Uniform(this.virtualRenderTarget.depthTexture),
+      tSdf: new THREE.Uniform<THREE.Texture | null>(null),
+      uSdfSize: new THREE.Uniform(new THREE.Vector2(1, 1)),
     },
   });
 
@@ -156,12 +160,27 @@ export class App {
             "video rgb": 1,
             "video depth": 2,
             "composite depth": 3,
+            "composite (SDF edges)": 4,
+            "SDF mask": 5,
           },
         },
       )
       .on("change", (e) => {
         this.shaderMaterial.uniforms.uDebugView.value = e.value;
       });
+
+    // SDF experiment (see DepthSdf.ts).
+    const sdfFolder = this.tweakpane.addFolder({ title: "🧪 SDF edges" });
+    sdfFolder.addBinding(this.depthSdf.params, "threshold", {
+      label: "threshold (m)",
+      min: 0.5,
+      max: 10,
+    });
+    sdfFolder.addBinding(this.depthSdf.params, "blur", {
+      label: "blur (px)",
+      min: 0,
+      max: 4,
+    });
 
     // Playback: the bridge plays the SVO; the page tells it to pause, play, or show a frame.
     const playbackFolder = this.tweakpane.addFolder({ title: "⏩ Playback" });
@@ -261,6 +280,8 @@ export class App {
       this.depthTexture.minFilter = this.depthTexture.magFilter =
         THREE.NearestFilter;
       this.shaderMaterial.uniforms.tDepth.value = this.depthTexture;
+      this.depthSdf.setSize(depthWidth, depthHeight);
+      this.shaderMaterial.uniforms.uSdfSize.value.set(depthWidth, depthHeight);
       this.pending = null; // a frame at the old size
     }
     this.resize();
@@ -327,6 +348,13 @@ export class App {
         depth[i] = frame.depthMm[i] * 0.001;
       this.depthTexture.needsUpdate = true;
     }
+
+    // Every frame, even paused, so the SDF controls apply live.
+    if (this.depthTexture)
+      this.shaderMaterial.uniforms.tSdf.value = this.depthSdf.render(
+        this.renderer,
+        this.depthTexture,
+      );
 
     this.renderer.render(this.scene, this.camera);
   }
